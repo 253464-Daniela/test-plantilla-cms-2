@@ -1,0 +1,55 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const allPosts = await getCollection('posts');
+const posts = allPosts.sort(
+  (a, b) => new Date(b.data.date).getTime() - new Date(a.data.date).getTime(),
+);
+const baseUrl = import.meta.env.BASE_URL.replace(/\/+$/, '');
+---
+
+<BaseLayout
+  title="InkStack Blog"
+  seoTitle="InkStack Blog — Artículos Técnicos"
+  seoDesc="Índice de publicaciones estáticas generadas con Astro y gestionadas desde InkStack CMS."
+>
+  <header>
+    <h1>Publicaciones recientes</h1>
+    <p class="post-meta">Artículos generados desde Markdown con frontmatter tipado.</p>
+  </header>
+  <main>
+    {
+      posts.map((post) => {
+        const postSlug = post.data.slug || post.id;
+        return (
+          <article class="post-card">
+            {
+              post.data.coverImage && (
+                <a href={`${baseUrl}/posts/${postSlug}/`}>
+                  <img
+                    src={post.data.coverImage}
+                    alt={post.data.title}
+                    style="width: 100%; max-height: 240px; object-fit: cover; border-radius: 10px; margin-bottom: 14px;"
+                  />
+                </a>
+              )
+            }
+            <h2>
+              <a href={`${baseUrl}/posts/${postSlug}/`}>{post.data.title}</a>
+            </h2>
+            <div class="post-meta">
+              {post.data.date} · {post.data.author} · {post.data.category}
+            </div>
+            {post.data.excerpt && <p>{post.data.excerpt}</p>}
+            <div>
+              {post.data.tags.map((tag) => (
+                <span class="tag">#{tag}</span>
+              ))}
+            </div>
+          </article>
+        );
+      })
+    }
+  </main>
+</BaseLayout>

@@ -1,0 +1,109 @@
+name: Deploy Astro Blog to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: 'CMS Deployment UUID'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Astro site
+        env:
+          SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io', github.repository_owner) }}
+          BASE_PATH: ${{ vars.BASE_PATH || format('/{0}/', github.event.repository.name) }}
+          PUBLIC_METRICS_URL: ${{ vars.PUBLIC_METRICS_URL }}
+          PUBLIC_SITE_SLUG: ${{ vars.PUBLIC_SITE_SLUG }}
+          PUBLIC_BEACON_KEY: ${{ vars.PUBLIC_BEACON_KEY }}
+          PUBLIC_GA4_ID: ${{ vars.PUBLIC_GA4_ID }}
+        run: npm run build
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Notify CMS Webhook (HMAC-SHA256)
+        if: always()
+        env:
+          CMS_WEBHOOK_URL: ${{ secrets.CMS_WEBHOOK_URL }}
+          CMS_WEBHOOK_SECRET: ${{ secrets.CMS_WEBHOOK_SECRET }}
+          CMS_DEPLOYMENT_ID: ${{ github.event.inputs.deployment_id || secrets.CMS_DEPLOYMENT_ID }}
+          DEPLOY_STATUS: ${{ job.status == 'success' && 'live' || 'error' }}
+          LIVE_URL: ${{ steps.deployment.outputs.page_url }}
+          COMMIT_SHA: ${{ github.sha }}
+          LOGS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$CMS_WEBHOOK_URL" ] || [ -z "$CMS_WEBHOOK_SECRET" ]; then
+            echo "Webhook secrets not configured; skipping notification."
+            exit 0
+          fi
+          node -e '
+            const crypto = require("node:crypto");
+            const payload = JSON.stringify({
+              deployment_id: process.env.CMS_DEPLOYMENT_ID || "",
+              commit_sha: process.env.COMMIT_SHA || "",
+              status: process.env.DEPLOY_STATUS === "live" ? "live" : "error",
+              live_url: process.env.LIVE_URL || "",
+              logs_url: process.env.LOGS_URL || "",
+            });
+            const sig = "sha256=" + crypto
+              .createHmac("sha256", process.env.CMS_WEBHOOK_SECRET)
+              .update(payload)
+              .digest("hex");
+            fetch(process.env.CMS_WEBHOOK_URL, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": sig,
+              },
+              body: payload,
+            }).then(async (res) => {
+              if (!res.ok) {
+                console.error("Webhook failed:", res.status, await res.text());
+                process.exit(1);
+              }
+              console.log("Webhook notified:", res.status);
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
